@@ -1,5 +1,5 @@
 
-name: "custom_acq"
+name: "mc_tests"
 
 conjunction:
   epsilon: 0.00001
@@ -7,38 +7,55 @@ conjunction:
   sigma_t: 1500.0
   sigma_n: 800.0
 
-ocp:
+ocp: # optimal control problem cfg cfg
+  name: "instanton"
   preload: true
-  save: false
+  save_model: true
   show_info:
     iter: false
     time: false
 
-gpr:
-  preload: false
-  save: true
+gpr: # gaussian process regression cfg
+  preload: true
+  train: false
+  save_model: false
   track_steps: false
+  save_tikz_data: false
   init_iter: 10
-  active_iter: 20
-  noise: false
+  noise_variance: 0.00000001
+  acquisition:
+    uniform:
+      iter: 80
+    custom:
+      iter: 20
+      quadrature_points: 3200
+  compute_statistics:
+    enabled: false
+    evaluations: 3200
+    realizations: 3200
 
-viz:
+mci: # monte carlo integration cfg
+  realizations: 160 # used if show_convergence is true
+  evaluations: 32000 # 32000
+  show_convergence: true
+
+viz: # visualization cfg
   enabled: true
-  search_box:
-    show: false
-  trajectories:
-    show: false
+  save_plots: true
+  save_tikz_data: false
+  show_trajectories: false
   plots:
     contour:
-      show: true
-      type: "contour"
-      grid: 200
-    surface:
       show: false
-      type: "surf"
-    plotly:
+      type: "contour2d"
+      grid: 200
+    scatter3:
+      show: false
+      acq_points: true
+      search_box: true
+      type: "scatter3d"
+      grid: 70
+    plotly: # does not save tikz data
       show: false
       type: "3d"
-    action:
-      show: false
-      type: "q"
+      grid: 160
