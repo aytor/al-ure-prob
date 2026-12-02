@@ -6,7 +6,7 @@ MU:float = 3.986e14   # m^3/s^2
 Re:float = 6378.135   # km
 J2:float = 1082.7e-6  # J2 oblateness coefficient
 
-def generate_casadi_fn(conj, save=True):
+def generate_casadi_fn(name, conj, save=True):
 
     epsilon = conj.epsilon
 
@@ -106,15 +106,13 @@ def generate_casadi_fn(conj, save=True):
         ['dx'],                 # input names
         ['J','p1','p2','Tf']    # output names
     )
-    print("done")
 
     # Save CasADi function
     if save:
-        print("[OCP] saving as: ", end='', flush=True)
-        # F = opti.to_function('F', [dv], [obj])
         save_path = get_run_directory() / "models"
         save_path.mkdir(parents=True, exist_ok=True)
-        ocp.save(str(save_path / 'instanton.casadi'))
-        print("done")
+        file_name =  name +'.casadi'
+        ocp.save(str(save_path / file_name))
+        print(f"[OCP] saved file as: {file_name}", flush=True)
 
     return ocp

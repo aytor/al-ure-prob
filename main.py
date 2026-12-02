@@ -5,76 +5,65 @@ import tensorflow as tf
 
 from src.plots import Plots
 from src.conjunction import Conjunction
-from src.gpr.sampler import Sampler
+from src.utils import monte_carlo_integration
 from src.gpr.build_al import run_active_learning
-from src.gpr.acquisition import ProbabilityVarianceReduction
 from src.ocp.build_ocp import generate_casadi_fn
 from src import get_run_directory, initialize_run_directory
 
 from pathlib import Path
-#from matplotlib.animation import FFMpegWriter
 
 
+# suppress tensorflow warnings
+tf.get_logger().setLevel("ERROR")
 # set number of decimal places
 np.set_printoptions(precision=10, suppress=False)
 
-#writer = FFMpegWriter(fps=30)
-
 def ocp_setup(ocp_cfg, conj):
 
+    ocp_name = ocp_cfg.get("name", "instanton")
     if ocp_cfg.get("preload", True):
         import casadi as ca
         print("[OCP] loading previously saved casadi function", flush=True)
+        file_name = ocp_name + '.casadi'
         model_dir = get_run_directory() / "models"
         try:
-            return ca.Function.load(str(model_dir / 'instanton.casadi'));
+            return ca.Function.load(str(model_dir / file_name))
         except FileNotFoundError:
             print("failed")
             raise FileNotFoundError(f"Casadi function not found in {model_dir}.")
     else:
         print("[OCP] compiling new casadi function", flush=True)
-        return generate_casadi_fn(conj, ocp_cfg.get("save", True))
+        return generate_casadi_fn(ocp_name, conj, ocp_cfg.get("save_model", True))
 
 
 def gpr_setup(gpr_cfg, ocp, conj):
 
-    if gpr_cfg.get("preload", True):
+    sol = None
+    if gpr_cfg.get("preload", False):
         from trieste.bayesian_optimizer import OptimizationResult
-        print("[GPR] loading prelearned GPR model", flush=True)
         model_dir = get_run_directory() / "models/gpr"
+        print(f"[GPR] loading prelearned GPR model FROM {model_dir}", flush=True)
         try:
             sol = OptimizationResult.from_path(model_dir)
-            print(f"LOADED FROM {model_dir}", end=' ', flush=True)
-            return sol.try_get_final_model(), sol.try_get_final_dataset()
         except FileNotFoundError:
             print("failed")
             raise FileNotFoundError(f"Gaussian process model not found in {model_dir}.")
 
-    else:
-        print("[GPR] running active learning for new GPR model:")
-        x_lim, y_lim, z_lim = conj.compute_search_limits(sig=8)
-        sampled_points_from_p0 = conj.sample_multiple_initial_states(
-            N=gpr_cfg.get("quadrature_points")
-        )
-        acquisition = ProbabilityVarianceReduction(
-            integration_points=sampled_points_from_p0,
-            noise_variance=gpr_cfg.get("noise_variance"),
-            epsilon=conj.epsilon,
-        )
-        sampler = Sampler(
-            ocp,
-            gpr_cfg.get("init_iter", 5),
-            gpr_cfg.get("active_iter", 10),
-            x_lim, y_lim, z_lim
-        )
+    if gpr_cfg.get("train", False):
         sol = run_active_learning(
-            sampler=sampler,
-            acquisition_fn=acquisition,
-            noise_variance=gpr_cfg.get("noise_variance", False),
-            save=gpr_cfg.get("save", True),
-            track_steps=gpr_cfg.get("track_steps", False)
+            sol=sol,
+            ocp=ocp,
+            conj=conj,
+            acquisition=gpr_cfg.get("acquisition"),
+            warmup_iter=gpr_cfg.get("init_iter", 10),
+            noise_variance=gpr_cfg.get("noise_variance", 1e-7),
+            statistics=gpr_cfg.get("compute_statistics"),
+            track_steps=gpr_cfg.get("track_steps", False),
+            save=gpr_cfg.get("save_model", True),
         )
-        return sol.try_get_final_model(), sol.try_get_final_dataset()
+    if not sol:
+        raise ValueError("[GPR] Must preload or train a gpr model before continue.")
+    return sol.try_get_final_model(), sol.try_get_final_dataset()
 
 
 def load_config(path) -> dict:
@@ -101,6 +90,8 @@ def main(config_path):
 
     gpr_cfg = config["gpr"]
     ocp_cfg = config["ocp"]
+    mci_cfg = config["mci"]
+    viz_cfg = config["viz"]
     conj_cfg = config["conjunction"]
 
     preload_gp  = gpr_cfg.get("preload", False)
@@ -110,8 +101,6 @@ def main(config_path):
     if not preload_ocp and preload_gp:
         raise ValueError("[WARNING]: OCP might have changed, consider retraining the GP model.")
 
-    viz_cfg = config["viz"]
-
     # initial conjunction parameters
     conj = Conjunction(
         epsilon=conj_cfg.get("epsilon", 1e-4),
@@ -120,9 +109,6 @@ def main(config_path):
         sigma_n=conj_cfg.get("sigma_n", 800.0),
     )
 
-    # domain for the active learning part
-    x_lim, y_lim, z_lim = conj.compute_search_limits(sig=8)
-
     # CASADI
     ocp = ocp_setup(ocp_cfg, conj)
 
@@ -130,68 +116,66 @@ def main(config_path):
     gpr, data = gpr_setup(gpr_cfg, ocp, conj)
 
     # TOTAL PROBABILITY OF COLLISION
-    print("MC Integration", flush=True)
-
-    def gaussian3(cov, N):
-        return np.random.multivariate_normal(
-            mean=np.zeros(3),
-            cov=cov,
-            size=N
-        )
-
-    def mc_integration(li, p, N=30000):
-        y = p(N)
-        y = tf.convert_to_tensor(y, dtype=tf.float64)
-        value = li.predict(y)
-        return tf.reduce_mean(value)
-
-    Pc = mc_integration(gpr, lambda N:gaussian3(conj.cov_eci, N))
-    # probability = np.sum(p_grid_post)
-    print(f"Total probability of collision: P[tau<=T]={Pc}")
-
-    #p_grid_post /= float(probability)
-
+    mci = monte_carlo_integration(
+        gpr, conj,
+        realizations=mci_cfg.get("realizations", 320),
+        evaluations=mci_cfg.get("evaluations", 32000),
+        show_convergence=mci_cfg.get("show_convergence", False),
+    )
 
     if viz_cfg.get("enabled", False):
-        print("[PLOTS] enabled")
-        run_plots(viz_cfg, Pc, ocp, gpr, data, conj)
+        print("[PLT] enabled")
+        run_plots(viz_cfg, ocp, gpr, data, conj, mci)
 
 
-def run_plots(viz_cfg, Pc, ocp, gpr, data, conj):
+def run_plots(viz_cfg, ocp, gpr, data, conj, mci):
 
-    plotter = Plots(Pc, gpr, conj)
+    plotter = Plots(
+        gpr, conj, mci,
+        save_data=viz_cfg.get("save_tikz_data"),
+    )
     plots_dir = get_run_directory() / "plots"
+    plot_list = viz_cfg.get("plots", {}).items()
 
-    # if viz_cfg["search_box"]["show"]:
-    #     plotter.plot_box_scene(conj.cov_eci, x_lim, y_lim, z_lim)
-
-    if viz_cfg["trajectories"]["show"]:
-        plotter.plot_trajectories(ocp)
-
-    for plot_name, plot_cfg in viz_cfg.get("plots", {}).items():
-        plot_type = plot_cfg.get("type", "contour")
+    for plot_name, plot_cfg in plot_list:
+        plot_type = plot_cfg.get("type", "scatter3d")
         plot_grid = plot_cfg.get("grid", 200)
 
         if plot_cfg.get("show", False):
             print("  generating meshgrid")
             plotter.generate_meshgrid(plot_grid)
-            if plot_type == "contour":
-                print("  2D contour plot")
+            if plot_type == "contour2d":
+                print("  [2D contour plot]")
                 plotter.contour_posterior_density(plot_name)
-            if plot_type == "surf":
-                print("  2D surface plot")
-                plotter.surf_posterior_density(plot_name)
-            if plot_type == "scatter3":
-                print("  3D scatter plot")
+            if plot_type == "scatter3d":
+                print("  [3D scatter plot]")
                 plotter.scatter3_posterior_density(plot_name)
                 if plot_cfg.get("acq_points", False):
                     print("  overlaying acquisition points")
                     plotter.overlay_acquisition_points(plot_name, data)
+                if plot_cfg.get("search_box", False):
+                    print("  overlaying sampling domain")
+                    plotter.overlay_sampling_box(plot_name)
             if plot_type == "3d":
-                print("  3D surface plot")
+                print("  [3D surface plot: plotly]")
                 plotter.plotly3_posterior_density()
 
-    plotter.save(plots_dir)
+    if viz_cfg.get("show_trajectories", False):
+        print("  [Mean trajectory and Instanton]")
+        plotter.plot_trajectories(ocp)
+
+    if viz_cfg.get("save_tikz_data", False):
+        print("  [Generating tex file for tikz isosurfaces' figures]")
+        has_grid = any(item.get('show', False) for _, item in plot_list)
+        if not has_grid:
+            print("  generating meshgrid")
+            plotter.generate_meshgrid(200)
+        plotter.generate_tikz_isosurfaces()
+
+    plotter.report_probability()
+    plotter.show()
+    if viz_cfg.get("save_plots", True):
+        plotter.save(plots_dir)
 
 
 def parse_args():

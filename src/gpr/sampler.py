@@ -23,56 +23,23 @@ class Sampler:
         self.initial_data = self.observer(self.initial_query_points)
 
 
-    # def prior(self, x):
-    #     dist = multivariate_normal(mean=[0,0,0], cov=self.cov)
-    #     return dist.pdf(x)
-
     def observer(self, query_points: tf.Tensor):
         """
         query_points: shape (N, 3)
-        returns Dataset(x, y) where y = J(dx)
+        returns Dataset(x, y) where y = Q(dx)
         """
         X = query_points.numpy()
         Y = []
 
         for dx in X:
             self.iter += 1
-            # calculate prior probability
-            # p0 = self.prior(dx)
-            S, _, _, _ = self.ocp(dx)
-            # calculate posterior
-            # lh = np.exp(-(1/epsilon)*S)
-            # p = lh*p0
+            Q, _, _, _ = self.ocp(dx)
             print(
                 f"  iter: [{self.iter}/{self.active_iter+self.num_initial_points}]",
-                end='\t'
+                end=' '
             )
             # print(f"{dx}", end=' -> ')
-            print(f"Q(x)={S}", end="\n")
-            Y.append([float(S)])  # must be 2D (N,1)
+            print(f"Q(x)={Q}", end="\n")
+            Y.append([float(Q)])  # dim must be (N,1)
 
         return Dataset(query_points, tf.convert_to_tensor(Y, dtype=tf.float64))
-
-    # def _evaluate_ocp(self, args):
-    #     n, dx = args
-    #     S, _, _, _ = self.ocp(dx)
-    #     print(
-    #         f"iter: [{n}/{self.total_iter+self.num_initial_points}]",
-    #         end='\n'
-    #     )
-    #     return float(S)
-
-    # def batch_observer(self, query_points: tf.Tensor):
-
-    #     X = query_points.numpy()
-
-    #     args = [(n,dx) for n,dx in enumerate(X)]
-
-    #     with Pool(8) as p:
-    #         results = p.map(self._evaluate_ocp, args)
-
-    #     self.iter += len(results)
-
-    #     Y = [[r] for r in results]
-
-    #     return Dataset(query_points, tf.convert_to_tensor(Y, dtype=tf.float64))

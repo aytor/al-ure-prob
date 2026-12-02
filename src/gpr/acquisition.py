@@ -21,16 +21,14 @@ class ProbabilityVarianceReduction(
 
     def __init__(
         self,
-        integration_points,
-        noise_variance,
+        quadrature_points,
         epsilon,
         include_variance=False
     ):
 
-        self._integration_points = tf.convert_to_tensor(integration_points)
+        self._integration_points = tf.convert_to_tensor(quadrature_points)
         self._include_variance = include_variance
         self._epsilon = tf.cast(epsilon, self._integration_points.dtype)
-        self._noise = tf.cast(noise_variance, self._integration_points.dtype)
 
 
     def prepare_acquisition_function(
@@ -69,12 +67,12 @@ class LinearizedDoubleIntegralAcq(AcquisitionFunctionClass):
 
     def update(self) -> None:
         mean, var = self._model.predict(self._points)  # [M, 1] each
-        log_m = -mean[:, 0] / self._epsilon
+        log_e = -mean[:, 0] / self._epsilon
         if self._include_variance:
-            log_m += var[:, 0] / (2.0 * self._epsilon**2)
+            log_e += var[:, 0] / (2.0 * self._epsilon**2)
 
-        # softmax = exp(log_m) / sum(exp(log_m)), computed without underflow
-        weights = tf.nn.softmax(log_m)
+        # softmax = exp(log_e) / sum(exp(log_ej)), computed without underflow
+        weights = tf.nn.softmax(log_e)
         self._weights.assign(weights)
 
         # ESS = 1 / sum(w^2): how many integration points carry p_c.
@@ -97,6 +95,6 @@ class LinearizedDoubleIntegralAcq(AcquisitionFunctionClass):
         integral = tf.linalg.matvec(cov, self._weights, transpose_a=True)
 
         _, var_z = self._model.predict(z)  # latent variance s_n^2(z), [N, 1]
-        noise = self._model.get_observation_noise()  # nugget lambda
+        noise_variance = self._model.get_observation_noise()
 
-        return (integral**2 / (var_z[:, 0] + noise))[:, None]  # [N, 1]
+        return (integral**2 / (var_z[:, 0] + noise_variance))[:, None]  # [N, 1]

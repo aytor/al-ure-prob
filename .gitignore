@@ -3,4 +3,5 @@ __pycache__/
 *.pdf
 *.casadi
 *.aux
-*.mp4
+*.dat
+*.tex

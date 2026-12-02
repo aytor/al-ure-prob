@@ -1,5 +1,5 @@
 
-name: "i20a100q3200"
+name: "mc_tests"
 
 conjunction:
   epsilon: 0.00001
@@ -7,45 +7,55 @@ conjunction:
   sigma_t: 1500.0
   sigma_n: 800.0
 
-ocp:
+ocp: # optimal control problem cfg cfg
+  name: "instanton"
   preload: true
-  save: false
+  save_model: true
   show_info:
     iter: false
     time: false
 
-gpr:
+gpr: # gaussian process regression cfg
   preload: true
-  save: false
+  train: false
+  save_model: false
   track_steps: false
+  save_tikz_data: false
   init_iter: 10
-  active_iter: 30
   noise_variance: 0.00000001
-  quadrature_points: 3200
+  acquisition:
+    uniform:
+      iter: 80
+    custom:
+      iter: 20
+      quadrature_points: 3200
+  compute_statistics:
+    enabled: false
+    evaluations: 3200
+    realizations: 3200
 
-viz:
+mci: # monte carlo integration cfg
+  realizations: 160 # used if show_convergence is true
+  evaluations: 32000 # 32000
+  show_convergence: true
+
+viz: # visualization cfg
   enabled: true
-  search_box:
-    show: false
-  trajectories:
-    show: false
+  save_plots: true
+  save_tikz_data: false
+  show_trajectories: false
   plots:
     contour:
       show: false
-      type: "contour"
+      type: "contour2d"
       grid: 200
-    surface:
-      show: false
-      type: "surf"
     scatter3:
       show: false
       acq_points: true
-      type: "scatter3"
-      grid: 150
-    plotly:
-      show: true
-      type: "3d"
-      grid: 201
-    action:
+      search_box: true
+      type: "scatter3d"
+      grid: 70
+    plotly: # does not save tikz data
       show: false
-      type: "q"
+      type: "3d"
+      grid: 160

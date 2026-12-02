@@ -1,8 +1,132 @@
 import numpy as np
-import matplotlib.pyplot as plt
+import tensorflow as tf
 
+from scipy.special import log_ndtr
 from matplotlib.colors import ListedColormap
-from itertools import product, combinations
+
+
+def tf_log_ndtr(x):
+    """
+    Here we compute the Cumulative Distribution Function of a standard normal
+    distribution, and then apply the log to it. It returns log CDF(x) where x
+    can be an array of points.
+    """
+    return tf.numpy_function(
+        log_ndtr, [x], Tout=tf.float64
+    )
+
+def integrate(gpr, eps, integration_points, include_variance=True):
+    """
+    We use the following idea to compute the integral:
+        Pc = int { P_x p0(x) dx } = E_{x~p0}[P_x]
+    The expectation is approximated using the sample-mean (M=sampled points):
+        Pc = E_{x~p0}[P_x] = (1/M) * sum( P_x ) with x~p0
+    Then we take the logarithm on both sides:
+        ln Pc = sum( ln Px ) - ln(M) = ln( sum(Px) ) - ln(M)
+    Two possible versions for the expectation of exp(-g(x)/epsilon) are considered:
+        - including variance of g:
+            E[exp(-max(g(x),0.0)/eps)] = CDF[-mean/sigma] + exp(-mean / eps + cov / (2.0 * eps**2)) * CDF[mean/sigma - sigma/eps]
+        - not including variance of g (plug-in mean):
+            E[exp(-max(g(x),0.0)/eps)] = exp(-max(mean,0.0) / eps)
+
+
+    """
+    # print(integration_points.shape)
+    integration_points = np.array(integration_points)
+    integration_points = tf.convert_to_tensor(integration_points, dtype=tf.float64)
+    mean, cov = gpr.predict(integration_points) # returns [M, 1]
+
+    mean = mean[:,0]
+    cov = cov[:,0]
+
+    M = len(mean)
+
+    if include_variance:
+        # expectation of exp( -max(g(x), 0.0) / eps) with g~GP has a closed-form
+        sigma = tf.sqrt(tf.maximum(cov, 0.0))
+        sigma = tf.maximum(sigma, 1e-12) # to avoid dividing by 0
+
+        # expression in log scale
+        term1 = tf_log_ndtr(-mean / sigma)
+        term2 = -mean / eps + cov / (2.0 * eps**2)
+        term3 = tf_log_ndtr(mean / sigma - sigma / eps)
+
+        exponent = tf.reduce_logsumexp(
+            tf.stack([term1, term2 + term3], axis=0),
+            axis=0
+        )
+        logP_full = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+
+        exponent = -tf.maximum(mean, 0.0) / eps # Q >= 0
+        logP_mean = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+
+        return [float(logP_full.numpy()), float(logP_mean.numpy())]
+
+    else:
+        # using the plug-in mean of g(x) is simpler, we just clip it the mean
+        exponent = -tf.maximum(mean, 0.0) / eps # Q >= 0
+        logP = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+        return logP.numpy()
+
+
+def monte_carlo_integration(
+    gpr,
+    conj,
+    realizations=320,
+    evaluations=32000,
+    show_convergence=False,
+):
+    epsilon = conj.epsilon
+
+    print(f"[MCI] Computing integration | show convergence: {show_convergence}", flush=True)
+    if show_convergence:
+        from scipy import stats
+
+        n = 100
+        initial_samples_per_realization = [
+            conj.sample_multiple_initial_states(N=n)
+            for _ in range(realizations)
+        ]
+        values_at_realization = [
+            [integrate(gpr, epsilon, sample, include_variance=True)]
+            for sample in initial_samples_per_realization
+        ]
+        for i, _ in enumerate(range(n, evaluations+1, n)):
+
+            N = n*(i+1)
+            print(f"[MCI]    iter: [{i+1}] | total samples used: {N}/{evaluations}", flush=True)
+
+            for j in range(realizations):
+
+                # the integral can be updated recursively due to sample-mean approximation
+                new_samples = conj.sample_multiple_initial_states(N=n)
+                # samples_at_realization[j] = np.vstack([samples_at_realization[j], new_samples])
+                new_value = integrate(gpr, epsilon, new_samples, include_variance=True)
+
+                if isinstance(new_value, list):
+                    updated_value = []
+                    prev_values = values_at_realization[j][-1].copy()
+                    for new, prev in zip(new_value, prev_values):
+                        # recursive update in log scale: log( [N * exp(L_N) + n * exp(L_n)] / [N + n])
+                        update = np.logaddexp(np.log(N) + prev, np.log(n) + new) - np.log(N+n)
+                        updated_value.append(update)
+                    values_at_realization[j].append(updated_value)
+
+        values = np.array(values_at_realization)
+        # mean
+        mean = np.mean(values, axis=0)
+        # 95% confidence interval
+        std = np.std(values, axis=0, ddof=1)
+        ci = stats.t.ppf(0.975, df=realizations - 1) * (std / np.sqrt(realizations))
+        # percentiles accounting for 95%
+        lp = np.percentile(values, 2.5, axis=0)
+        up = np.percentile(values, 97.5, axis=0)
+
+        return (mean, mean-ci, mean+ci, lp, up)
+
+    else:
+        integration_points = conj.sample_multiple_initial_states(N=evaluations)
+        return integrate(gpr, epsilon, integration_points, include_variance=False)
 
 
 def contour_color_maps(rgb,levels):
@@ -15,119 +139,6 @@ def contour_color_maps(rgb,levels):
     rgba[:, 3] = np.linspace(0.0, 0.5, n_levels)  # alpha from transparent to solid
 
     return ListedColormap(rgba)
-
-def set_focus_3d(ax, center, l):
-    """
-    Center 3D plot around a point with symmetric limits.
-
-    Parameters
-    ----------
-    ax : matplotlib 3D axis
-    center : array-like (3,)
-        [x, y, z] point to focus on
-    l : float
-        half-length of the viewing box
-    """
-    cx, cy, cz = center
-
-    ax.set_xlim(cx - l, cx + l)
-    ax.set_ylim(cy - l, cy + l)
-    ax.set_zlim(cz - l, cz + l)
-
-    ax.set_box_aspect([1, 1, 1])  # keep equal scaling
-
-def plot_box_scene(cov, x_lim=1, y_lim=1, z_lim=1, ax=None):
-
-    # generate all 8 corners of the box
-    corners = np.array(list(product(
-        [-x_lim, x_lim],
-        [-y_lim, y_lim],
-        [-z_lim, z_lim]
-    )))
-
-    if ax is None:
-        fig = plt.figure()
-        ax = fig.add_subplot(111, projection='3d')
-
-    # draw edges: connect points that differ in only one coordinate
-    for i, j in combinations(range(8), 2):
-        diff = np.abs(corners[i] - corners[j])
-        if np.sum(diff > 0) == 1:  # only one axis differs then draw edge
-            ax.plot(*zip(corners[i], corners[j]), color='red')
-
-    plot_covariance_ellipsoid(cov, ax=ax)
-    plt.show()
-
-    return ax
-
-
-def plot_covariance_ellipsoid(cov, mean=None, n_std=2.0, ax=None):
-    """
-    Plot a 3D ellipsoid representing a covariance matrix.
-
-    Parameters:
-        cov (3x3 array): Covariance matrix
-        mean (3 array): Center of ellipsoid (default = origin)
-        n_std (float): Number of standard deviations (controls size)
-        ax (matplotlib axis): Optional existing 3D axis
-    """
-    if mean is None:
-        mean = np.zeros(3)
-
-    # Eigen-decomposition
-    eigvals, eigvecs = np.linalg.eigh(cov)
-
-    # Sort eigenvalues and eigenvectors
-    order = eigvals.argsort()[::-1]
-    eigvals = eigvals[order]
-    eigvecs = eigvecs[:, order]
-
-    # Radii (scaled by n_std)
-    radii = n_std * np.sqrt(eigvals)
-
-    # Create a sphere
-    u = np.linspace(0, 2 * np.pi, 50)
-    v = np.linspace(0, np.pi, 50)
-    x = np.outer(np.cos(u), np.sin(v))
-    y = np.outer(np.sin(u), np.sin(v))
-    z = np.outer(np.ones_like(u), np.cos(v))
-
-    # Stack into (3, N)
-    sphere = np.stack((x, y, z), axis=0)
-
-    # Transform sphere into ellipsoid
-    ellipsoid = eigvecs @ np.diag(radii) @ sphere.reshape(3, -1)
-    ellipsoid = ellipsoid.reshape(3, x.shape[0], x.shape[1])
-
-    # Shift by mean
-    ellipsoid[0] += mean[0]
-    ellipsoid[1] += mean[1]
-    ellipsoid[2] += mean[2]
-
-    # Plot
-    if ax is None:
-        fig = plt.figure()
-        ax = fig.add_subplot(111, projection='3d')
-
-    ax.plot_surface(
-        ellipsoid[0], ellipsoid[1], ellipsoid[2],
-        rstride=2, cstride=2, alpha=0.3, color='blue', edgecolor='k'
-    )
-
-    # Plot center
-    ax.scatter(*mean, color='black')
-
-    # Equal aspect ratio
-    max_radius = np.max(radii)
-    for axis in 'xyz':
-        getattr(ax, f'set_{axis}lim')(mean[0] - max_radius, mean[0] + max_radius)
-
-    # max_radius = np.max(radii)
-    # ax.set_xlim(mean[0] - max_radius, mean[0] + max_radius)
-    # ax.set_ylim(mean[1] - max_radius, mean[1] + max_radius)
-    # ax.set_zlim(mean[2] - max_radius, mean[2] + max_radius)
-
-    return ax
 
 
 def gaussian_2d(x, y, cov):
