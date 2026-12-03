@@ -120,6 +120,7 @@ def main(config_path):
         gpr, conj,
         realizations=mci_cfg.get("realizations", 320),
         evaluations=mci_cfg.get("evaluations", 32000),
+        use_variance=mci_cfg.get("use_variance", False),
         show_convergence=mci_cfg.get("show_convergence", False),
     )
 

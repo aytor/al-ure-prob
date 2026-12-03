@@ -35,9 +35,10 @@ gpr: # gaussian process regression cfg
     realizations: 3200
 
 mci: # monte carlo integration cfg
+  use_variance: false
   realizations: 160 # used if show_convergence is true
   evaluations: 32000 # 32000
-  show_convergence: true
+  show_convergence: false
 
 viz: # visualization cfg
   enabled: true
@@ -50,9 +51,9 @@ viz: # visualization cfg
       type: "contour2d"
       grid: 200
     scatter3:
-      show: false
+      show: true
       acq_points: true
-      search_box: true
+      search_box: false
       type: "scatter3d"
       grid: 70
     plotly: # does not save tikz data

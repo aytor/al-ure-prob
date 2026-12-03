@@ -15,7 +15,31 @@ def tf_log_ndtr(x):
         log_ndtr, [x], Tout=tf.float64
     )
 
-def integrate(gpr, eps, integration_points, include_variance=True):
+def log_integral_plugin_mean(mean, eps):
+    M = len(mean)
+    # using the plug-in mean of g(x) is simpler, we just clip it the mean
+    exponent = -tf.maximum(mean, 0.0) / eps # Q >= 0
+    return tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+
+def log_integral_marginal_expectation(mean, cov, eps):
+
+    M = len(mean)
+    # expectation of Px = exp( -max(g(x), 0.0) / eps) wrt g~GP has a closed-form
+    sigma = tf.sqrt(tf.maximum(cov, 0.0))
+    sigma = tf.maximum(sigma, 1e-12) # to avoid dividing by 0
+
+    # expression in log scale
+    term1 = tf_log_ndtr(-mean / sigma)
+    term2 = -mean / eps + cov / (2.0 * eps**2)
+    term3 = tf_log_ndtr(mean / sigma - sigma / eps)
+
+    exponent = tf.reduce_logsumexp(
+        tf.stack([term1, term2 + term3], axis=0),
+        axis=0
+    )
+    return tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+
+def integrate(gpr, eps, integration_points, use_variance=False, compare=False):
     """
     We use the following idea to compute the integral:
         Pc = int { P_x p0(x) dx } = E_{x~p0}[P_x]
@@ -28,8 +52,6 @@ def integrate(gpr, eps, integration_points, include_variance=True):
             E[exp(-max(g(x),0.0)/eps)] = CDF[-mean/sigma] + exp(-mean / eps + cov / (2.0 * eps**2)) * CDF[mean/sigma - sigma/eps]
         - not including variance of g (plug-in mean):
             E[exp(-max(g(x),0.0)/eps)] = exp(-max(mean,0.0) / eps)
-
-
     """
     # print(integration_points.shape)
     integration_points = np.array(integration_points)
@@ -39,33 +61,17 @@ def integrate(gpr, eps, integration_points, include_variance=True):
     mean = mean[:,0]
     cov = cov[:,0]
 
-    M = len(mean)
-
-    if include_variance:
-        # expectation of exp( -max(g(x), 0.0) / eps) with g~GP has a closed-form
-        sigma = tf.sqrt(tf.maximum(cov, 0.0))
-        sigma = tf.maximum(sigma, 1e-12) # to avoid dividing by 0
-
-        # expression in log scale
-        term1 = tf_log_ndtr(-mean / sigma)
-        term2 = -mean / eps + cov / (2.0 * eps**2)
-        term3 = tf_log_ndtr(mean / sigma - sigma / eps)
-
-        exponent = tf.reduce_logsumexp(
-            tf.stack([term1, term2 + term3], axis=0),
-            axis=0
-        )
-        logP_full = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
-
-        exponent = -tf.maximum(mean, 0.0) / eps # Q >= 0
-        logP_mean = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+    if compare:
+        logP_full = log_integral_marginal_expectation(mean, cov, eps)
+        logP_mean = log_integral_plugin_mean(mean, eps)
 
         return [float(logP_full.numpy()), float(logP_mean.numpy())]
 
     else:
-        # using the plug-in mean of g(x) is simpler, we just clip it the mean
-        exponent = -tf.maximum(mean, 0.0) / eps # Q >= 0
-        logP = tf.reduce_logsumexp(exponent, axis=0) - tf.math.log(tf.cast(M, tf.float64))
+        if use_variance:
+            logP = log_integral_marginal_expectation(mean, cov, eps)
+        else:
+            logP = log_integral_plugin_mean(mean, eps)
         return logP.numpy()
 
 
@@ -74,11 +80,12 @@ def monte_carlo_integration(
     conj,
     realizations=320,
     evaluations=32000,
+    use_variance=False,
     show_convergence=False,
 ):
     epsilon = conj.epsilon
 
-    print(f"[MCI] Computing integration | show convergence: {show_convergence}", flush=True)
+    print(f"[MCI] Computing integration | use variance of g(x): {use_variance} | show convergence: {show_convergence}", flush=True)
     if show_convergence:
         from scipy import stats
 
@@ -88,7 +95,7 @@ def monte_carlo_integration(
             for _ in range(realizations)
         ]
         values_at_realization = [
-            [integrate(gpr, epsilon, sample, include_variance=True)]
+            [integrate(gpr, epsilon, sample, use_variance)]
             for sample in initial_samples_per_realization
         ]
         for i, _ in enumerate(range(n, evaluations+1, n)):
@@ -101,7 +108,7 @@ def monte_carlo_integration(
                 # the integral can be updated recursively due to sample-mean approximation
                 new_samples = conj.sample_multiple_initial_states(N=n)
                 # samples_at_realization[j] = np.vstack([samples_at_realization[j], new_samples])
-                new_value = integrate(gpr, epsilon, new_samples, include_variance=True)
+                new_value = integrate(gpr, epsilon, new_samples, use_variance, compare=True)
 
                 if isinstance(new_value, list):
                     updated_value = []
@@ -126,7 +133,7 @@ def monte_carlo_integration(
 
     else:
         integration_points = conj.sample_multiple_initial_states(N=evaluations)
-        return integrate(gpr, epsilon, integration_points, include_variance=False)
+        return integrate(gpr, epsilon, integration_points, use_variance, compare=False)
 
 
 def contour_color_maps(rgb,levels):
